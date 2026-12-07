@@ -1,9 +1,14 @@
 # Mini Database Monitor
 
 This is my solution to the "Mini Database Monitor" home assignment. A small Java collector reads
-PostgreSQL's `pg_stat_statements` every 15 seconds and stores what each statement did in that
-interval. A one-page React UI shows the top queries of the last 5, 15 or 60 minutes, and clicking
-a query shows its latency and call rate over time.
+PostgreSQL's `pg_stat_statements` every 15 seconds (set `POLL_INTERVAL_SECONDS` to change it) and
+stores what each statement did in that interval.
+
+The one-page React UI shows the top queries, sortable by total time, mean time and calls. Click a
+query to see its mean latency and call rate over time. There's a refresh button, and the page has
+proper loading, empty and error states. It also warns you when the collector has stopped
+reporting. For the bonus I picked the **time-window selector (5 / 15 / 60 min) with
+auto-refresh**.
 
 ![Top queries with one query expanded, after an index was dropped](docs/img/2-regress.png)
 
@@ -104,10 +109,11 @@ special cases ([DESIGN.md §1](docs/DESIGN.md)):
 | Anything else | Current minus last snapshot |
 
 `stats_since` (PostgreSQL 17) catches every reset, even one where the counter has already grown
-past its old value; falling counters are the fallback for older versions. Calls made just before
-a reset are lost at the source, so a flagged interval is a lower bound, and I kept the flag so
-those points stay identifiable ([ADR 0003](docs/adr/0003-intervals-with-a-counter-restart.md)).
-I never use total time to detect a reset: through Supabase's pooler a float can come back a last
+past its old value. On older versions, falling counters are the fallback.
+
+Calls made just before a reset are lost at the source, so a flagged interval is a lower bound. I
+kept the flag so those points stay identifiable
+([ADR 0003](docs/adr/0003-intervals-with-a-counter-restart.md)). I never use total time to detect a reset: through Supabase's pooler a float can come back a last
 digit lower, which was a real bug I hit (DESIGN.md §8).
 
 **One poll, one transaction.** The deltas and the new snapshot are written together, so a failed
@@ -116,8 +122,9 @@ state in memory, so a restart continues from the database. Each poll writes only
 about 32 statements per poll instead of 190 in my first version
 ([ADR 0007](docs/adr/0007-collector-writes-only-what-changed.md)).
 
-**Ignoring its own queries.** By identity, not by text: the collector runs as its own role and
-skips it, and the UI's Data API roles are listed in `IGNORED_ROLES`. Role DDL is never copied,
+**Ignoring its own queries.** The tool recognises its own queries by who runs them, not by their
+text. The collector runs as its own role and skips it, and the UI's Data API roles are listed in
+`IGNORED_ROLES`. Role DDL is never copied,
 since it can contain a password and `monitoring` is readable with the public key.
 
 **Tables** ([ADR 0002](docs/adr/0002-monitoring-tables.md)): `poll` (when the collector looked),
@@ -163,14 +170,17 @@ I used **Claude Code** throughout (Claude Opus 5.5, and Fable 5.2 for parts of t
   cost, and taking the screenshots.
 
 **An example where it was wrong.** A reviewer agent found a real bug: a statement missing from
-the last snapshot would have its whole lifetime stored as one 15-second delta. It proposed
-skipping any statement whose `stats_since` is older than the previous poll, and the main agent
-accepted that, saying it had checked the edge cases. It hadn't. The fix would also have dropped
-the first run of any new statement whose first execution spans a poll, because
+the last snapshot would have its whole lifetime stored as one 15-second delta. It proposed a
+guard: skip any statement whose `stats_since` is older than the previous poll. The main agent
+accepted it, saying it had checked the edge cases. It hadn't.
+
+The guard would also have dropped the first run of any new statement whose first execution spans a poll, because
 `pg_stat_statements` hides a statement until its first run finishes and then dates `stats_since`
-to its start. This came to light when we tested the assumption on a local PostgreSQL 17. We
-reverted it, fixed the real cause (rows with unreadable query text were being dropped), and
-turned the case into a test.
+to its start. The "checked" claim also contradicted an earlier fact-check that had warned against
+exactly this guard. During implementation the assumption was tested on a local PostgreSQL 17.
+The statement was invisible during its first run, and afterwards `stats_since` showed its start
+time. The guard was reverted, and the real cause was fixed instead: rows with unreadable query
+text were being dropped. The case is now a test.
 
 [docs/AI-LOG.md](docs/AI-LOG.md) has seven cases like this, written down as they happened.
 
