@@ -1,37 +1,34 @@
 # Mini Database Monitor
 
-A home assignment. A Java collector reads PostgreSQL's `pg_stat_statements` every 15 seconds and
-stores what each statement did in that interval. A one-page React UI shows the top queries of
-the last 5, 15 or 60 minutes and, for one query, its latency and calls over time.
+This is my solution to the "Mini Database Monitor" home assignment. A small Java collector reads
+PostgreSQL's `pg_stat_statements` every 15 seconds and stores what each statement did in that
+interval. A one-page React UI shows the top queries of the last 5, 15 or 60 minutes, and clicking
+a query shows its latency and call rate over time.
 
 ![Top queries with one query expanded, after an index was dropped](docs/img/2-regress.png)
 
-| | |
-|---|---|
-| The brief | [docs/BRIEF.md](docs/BRIEF.md) |
-| Design: delta rule, tables, read side, UI | [docs/DESIGN.md](docs/DESIGN.md) |
-| Decisions, one per file | [docs/adr/](docs/adr/) |
-| Where the AI was wrong | [docs/AI-LOG.md](docs/AI-LOG.md) |
+More detail: the [brief](docs/BRIEF.md), the [design](docs/DESIGN.md), the
+[decision records](docs/adr/) and the [AI log](docs/AI-LOG.md).
 
-## Run it
+## Running it
 
-**Provider: Supabase** (free tier, PostgreSQL 17, session pooler). The UI reads the `monitoring`
-schema through Supabase's Data API with the public key, so there is no backend API of my own.
+I used **Supabase** (free tier, PostgreSQL 17, session pooler). The UI reads the `monitoring`
+schema through Supabase's Data API with the public key, so there's no backend of my own.
 
-Needs Java 21, Node 20.19+ for the UI (18+ is enough for `load.js`), and Docker for the
-integration tests.
+You'll need Java 21, Node 20.19+ (18+ is enough for `load.js`) and Docker for the integration
+tests.
 
-1. **Database.** In the Supabase SQL editor, as `postgres`:
-   1. [`db/collector-role.sql`](db/collector-role.sql): the collector's own role. Replace
-      `CHANGE-ME` with a password first.
-   2. [`db/monitoring.sql`](db/monitoring.sql): the tables and the one function the UI calls.
-   3. `db/supabase-expose-monitoring.sql` from the [brief's repository](https://github.com/maayanosh/mini-database-monitor-assignment), then add
-      `monitoring` to "Exposed schemas" in the Data API settings. Check that the setting stuck
-      after saving.
+1. **Database.** In the Supabase SQL editor, as `postgres`, run
+   [`db/collector-role.sql`](db/collector-role.sql) (set a password in place of `CHANGE-ME`
+   first), then [`db/monitoring.sql`](db/monitoring.sql). Then run
+   `db/supabase-expose-monitoring.sql` from the
+   [brief's repository](https://github.com/maayanosh/mini-database-monitor-assignment) and add
+   `monitoring` to "Exposed schemas" in the Data API settings. Reopen the settings afterwards to
+   check that the change was saved.
 2. **Config.** `cp .env.example .env` and fill it in. `DATABASE_URL` is the collector role's
-   session-pooler URL (user `mdm_collector.<project-ref>`). The UI only gets the `VITE_` values.
-3. **Workload.** From `load/` in the [brief's repository](https://github.com/maayanosh/mini-database-monitor-assignment), with the admin connection string,
-   not the collector's:
+   session-pooler URL (user `mdm_collector.<project-ref>`). Only the `VITE_` values reach the
+   browser.
+3. **Workload.** From `load/` in the brief's repository, using the admin connection string:
    ```bash
    npm install
    set -a && . /path/to/this/repo/.env && set +a
@@ -40,156 +37,149 @@ integration tests.
    ```
 4. **Collector.**
    ```bash
-   cd collector
-   set -a && . ../.env && set +a
-   ./mvnw -q compile exec:java
+   cd collector && set -a && . ../.env && set +a && ./mvnw -q compile exec:java
    ```
 5. **UI.**
    ```bash
    cd ui && npm install && npm run dev
    ```
 
-**Tests.** `cd collector && ./mvnw verify`: unit tests, and integration tests against a real
-PostgreSQL 17 with `pg_stat_statements` in Docker (Testcontainers). `cd ui && npm test`: the
-page's pure functions.
+**Tests.** `cd collector && ./mvnw verify` runs the unit tests, plus integration tests against a
+real PostgreSQL 17 with `pg_stat_statements` in Docker (Testcontainers). `cd ui && npm test`
+tests the page's pure functions.
 
-## Use cases and how each was verified
+## Use cases and how I verified them
 
-The manual scenarios ran on 2026-12-04 against Supabase with `load.js run`. Screenshots are in
-[docs/img/](docs/img/).
+I ran the manual scenarios on 2026-12-04 against Supabase, with `load.js run` in the background.
+The screenshots are in [docs/img/](docs/img/).
 
-1. **As an on-call engineer, I can see which queries consumed the most database time in the last
-   15 minutes, and how often they ran.**
-   - Manual: with `load.js run`, the order-total query (a missing foreign-key index), the
-     weekly report (a sequential scan) and the `UPDATE products` that waits on locks lead by
-     total time; the customer lookup leads by calls
-     ([baseline](docs/img/1-baseline.png)).
-   - Tests: `CollectorIT.firstPollStoresNoDeltas_thenEachIntervalHasTheExactCalls` (exact calls
-     per interval); `derive.test.ts` (window, mean = total / calls, share).
-   - The monitor does not measure itself: `CollectorIT.ownQueries_ignoredRoles_andPasswords_neverReachMonitoring`.
+1. **As an on-call engineer, I can see which queries used the most database time in the last 15
+   minutes, and how often they ran.**
+   - *Manually:* the order-total query (a missing foreign-key index), the weekly report (a
+     sequential scan) and an `UPDATE products` waiting on locks lead by total time. The customer
+     lookup leads by calls ([screenshot](docs/img/1-baseline.png)).
+   - *Automated:* `CollectorIT.firstPollStoresNoDeltas_thenEachIntervalHasTheExactCalls` checks
+     the exact calls per interval, and `derive.test.ts` the window, mean and share.
+     `CollectorIT.ownQueries_ignoredRoles_andPasswords_neverReachMonitoring` checks that the
+     monitor doesn't record itself.
 
-2. **As a developer, after a deploy I can see that one query got slower, and why.**
-   - Manual: `load.js regress` drops an index. "Orders by customer" went from 13 to 24 ms mean
-     in the window, up to 186 ms per interval, and from **13 to 1,121 blocks per call**: many
-     blocks for few rows is the missing-index signal. After `heal`, latency returned and calls
-     per minute recovered ([regress](docs/img/2-regress.png), [heal](docs/img/3-heal.png)).
+2. **As a developer, I can see after a deploy that one query got slower, and why.**
+   - *Manually:* `load.js regress` drops an index. "Orders by customer" went from 13 to 24 ms
+     mean (up to 186 ms in single intervals), and from **13 to 1,121 blocks per call**. Lots of
+     blocks for few rows is the classic sign of a missing index. After `heal` it went back to
+     normal ([regress](docs/img/2-regress.png), [heal](docs/img/3-heal.png)).
 
-3. **As an on-call engineer, a statistics reset (by a DBA, a provider restart or eviction) does
-   not show up as a spike, a negative value or calls counted twice.**
-   - Tests: `DeltaCalculatorTest`, one named case per rule;
-     `CollectorIT.realReset_thenMoreCallsThanBefore_storesTheTrueCountFlagged` (a real reset,
-     after which the counter has grown past its old value); `DeltaRuleSimulationTest` (2,000
-     random histories of calls, resets, evictions and gaps, checked against the true count).
-   - Manual: `load.js reset` mid-run. The collector logged "10 with restarted counters", the
-     page showed one short interval and no spike ([reset](docs/img/4-reset.png)).
+3. **As an on-call engineer, a statistics reset doesn't show up as a spike, a negative value or
+   calls counted twice.**
+   - *Automated:* `DeltaCalculatorTest` has one named case per rule.
+     `CollectorIT.realReset_thenMoreCallsThanBefore_storesTheTrueCountFlagged` does a real reset.
+     `DeltaRuleSimulationTest` checks 2,000 random histories of calls, resets, evictions and
+     gaps against the true count.
+   - *Manually:* I ran `load.js reset` mid-run. The page showed one short interval and no spike
+     ([screenshot](docs/img/4-reset.png)).
 
 4. **As a developer, a query that appears for the first time is counted from its first call.**
-   - Tests: `DeltaCalculatorTest` (first seen);
-     `CollectorIT.newStatementWhoseFirstRunSpansAPoll_isCounted` (`pg_stat_statements` hides a
-     statement until its first run finishes).
+   - *Automated:* `DeltaCalculatorTest` (first seen), and
+     `CollectorIT.newStatementWhoseFirstRunSpansAPoll_isCounted`. That one is tricky because
+     `pg_stat_statements` hides a statement until its first run finishes.
 
-5. **As an on-call engineer, I can tell when the numbers are not current.**
-   - Manual: collector stopped for two minutes. The page said "The collector has not reported
-     for 1 min. The numbers below are not current." After a restart the two minutes were stored
-     as one longer interval, shown as calls per minute, not a burst
+5. **As an on-call engineer, I can tell when the numbers aren't current.**
+   - *Manually:* I stopped the collector for two minutes and the page warned that the numbers
+     were not current. After a restart, the two minutes were stored as one longer interval
      ([stopped](docs/img/5-collector-stopped.png), [restarted](docs/img/6-collector-restarted.png)).
-   - Tests: `CollectorIT.restartedCollector_continuesFromTheStoredSnapshot_countingEachCallOnce`,
-     `CollectorIT.droppedConnection_failsOnePoll_thenReconnects_withNothingLostOrCountedTwice`;
-     `store.test.ts`, `format.test.ts` (calls per minute).
+   - *Automated:* `CollectorIT.restartedCollector_continuesFromTheStoredSnapshot_countingEachCallOnce`
+     and `CollectorIT.droppedConnection_failsOnePoll_thenReconnects_withNothingLostOrCountedTwice`.
 
 ## Key decisions and trade-offs
 
-**The delta rule** ([DESIGN.md §1](docs/DESIGN.md)). `pg_stat_statements` holds running totals
-per statement since its entry was created. Each poll subtracts the last snapshot from the
-current reading:
+**From running totals to intervals.** `pg_stat_statements` keeps running totals per statement.
+Each poll subtracts the previous reading (the "last snapshot") from the current one, with a few
+special cases ([DESIGN.md §1](docs/DESIGN.md)):
 
-| Situation | Stored for the interval |
+| Situation | What gets stored |
 |---|---|
-| First poll, or the previous poll is older than 10 intervals | nothing; only the snapshot. An hour in one interval would look like a spike; the chart shows a gap |
-| Statement not in the last snapshot | its whole reading: it was created in this interval |
-| `stats_since` moved, or a whole-number counter went down | the whole reading, flagged `counters_restarted` |
-| Otherwise | current minus last snapshot |
+| First poll, or the previous poll is more than 10 intervals old | Nothing, just a new snapshot. An hour squeezed into one interval would look like a spike |
+| A statement not in the last snapshot | Its whole reading: it was created in this interval |
+| `stats_since` changed, or a counter went down | Its whole reading, flagged `counters_restarted` |
+| Anything else | Current minus last snapshot |
 
-- **`stats_since` (PostgreSQL 17)** detects every reset, also one after which the counter has
-  already grown past its old value, which "current < previous" misses. Counters going down is
-  the fallback for PostgreSQL 14-16.
-- **The restart flag is kept** ([ADR 0003](docs/adr/0003-intervals-with-a-counter-restart.md)).
-  Calls between the last poll and a reset are gone at the source, so a flagged interval is a
-  lower bound. The flag keeps those points identifiable instead of hiding them.
-- **Total time is never compared** to detect a restart. Through Supabase's pooler a float can
-  read back a last digit lower; that was a real bug, found live and fixed (DESIGN.md §8).
+`stats_since` (PostgreSQL 17) catches every reset, even one where the counter has already grown
+past its old value; falling counters are the fallback for older versions. Calls made just before
+a reset are lost at the source, so a flagged interval is a lower bound, and I kept the flag so
+those points stay identifiable ([ADR 0003](docs/adr/0003-intervals-with-a-counter-restart.md)).
+I never use total time to detect a reset: through Supabase's pooler a float can come back a last
+digit lower, which was a real bug I hit (DESIGN.md §8).
 
-**One poll is one transaction** ([DESIGN.md §2](docs/DESIGN.md)). The deltas and the new last
-snapshot are written together, so a failed poll stores nothing and the next one covers a longer
-interval: nothing lost, nothing counted twice. The collector keeps no state between polls; a
-restart continues from the snapshot in the database. Each poll writes only what changed: about
-32 statements and 13 snapshot rows per poll instead of 190 and 174
+**One poll, one transaction.** The deltas and the new snapshot are written together, so a failed
+poll stores nothing and the next one simply covers a longer interval. The collector keeps no
+state in memory, so a restart continues from the database. Each poll writes only what changed:
+about 32 statements per poll instead of 190 in my first version
 ([ADR 0007](docs/adr/0007-collector-writes-only-what-changed.md)).
 
-**The tool's own queries are excluded by identity, not text** ([DESIGN.md §3](docs/DESIGN.md)).
-The collector runs as its own role and skips its own `userid`; the UI's Data API roles are
-skipped by name (`IGNORED_ROLES`). Role DDL is never copied, because it can contain a password
-and `monitoring` is readable with the public key.
+**Ignoring its own queries.** By identity, not by text: the collector runs as its own role and
+skips it, and the UI's Data API roles are listed in `IGNORED_ROLES`. Role DDL is never copied,
+since it can contain a password and `monitoring` is readable with the public key.
 
 **Tables** ([ADR 0002](docs/adr/0002-monitoring-tables.md)): `poll` (when the collector looked),
-`statement` (the SQL text, stored once), `statement_delta` (one row per statement that ran in an
-interval), `last_snapshot` (the raw totals the next poll subtracts). Mean time is never stored;
-it is total / calls, so a window's mean is never an average of averages.
+`statement` (the SQL text, once), `statement_delta` (one row per statement per interval) and
+`last_snapshot` (the totals the next poll subtracts). The mean is always computed as total /
+calls, never stored, so a window's mean is never an average of averages.
 
-**The UI is local-first** ([ADR 0006](docs/adr/0006-read-side-local-first.md)). One function,
-`monitoring.feed(after)`, returns the last hour once (15 kB compressed) and then only the new
-poll on each refresh (about 3 kB). The page holds the hour and derives the table and charts with
-pure functions, so a window switch, a sort or a row click makes no request. Own SVG chart instead
-of a library: the JavaScript went from 262 to 87 kB.
+**Calls per minute on the chart.** Intervals aren't all the same length (after a gap one can be
+minutes long), so the chart shows calls per minute rather than raw calls per interval. Otherwise
+a long interval would look like a burst.
 
-**Small on purpose** ([ADR 0004](docs/adr/0004-collector-extras-earn-their-place.md)). Plain
-Java, no framework, a poll-and-sleep loop on one thread. Each extra had to have a one-sentence
-value; a scheduler, a shutdown hook, an advisory lock and an in-memory cache were built and taken
-out again.
+**The UI loads the hour once.** One function, `monitoring.feed(after)`, returns the last hour on
+the first call and only the new poll after that
+([ADR 0006](docs/adr/0006-read-side-local-first.md)). The page computes the table and charts
+locally, so switching the window, sorting or clicking a row makes no request. The chart is plain
+SVG, which kept the bundle at 87 kB instead of 262 kB.
+
+**Small on purpose.** Plain Java, no framework, a poll-and-sleep loop on one thread. I tried a
+scheduler, a shutdown hook, an advisory lock and an in-memory cache, and took each out again
+because it didn't earn its place ([ADR 0004](docs/adr/0004-collector-extras-earn-their-place.md)).
 
 ## Limits
 
-- **One collector per database.** Two polling at the same moment would count an interval twice.
-- **A flagged interval is a lower bound**, and the chart does not mark it yet.
-- **The UI's ceiling is a few hundred statements active per interval**; beyond that the server
-  must aggregate (ADR 0006).
-- **Only finished statements are visible.** A query that runs for ten minutes appears when it
-  ends; what is running now is in `pg_stat_activity`, which this tool does not read.
-- **Utility statements are shown as recorded** (`BEGIN`, `COMMIT`, `SET`; `track_utility` is on).
-- **Changing `IGNORED_ROLES`** makes old entries look new; clear the monitoring tables when you do
-  (DESIGN.md §1).
+- Run only one collector per database; two polling at once would count an interval twice.
+- Flagged intervals are lower bounds, and the chart doesn't mark them yet.
+- The UI is fine up to a few hundred active statements per interval; beyond that the server
+  should aggregate.
+- Only finished statements show up. Queries running right now are in `pg_stat_activity`, which
+  this tool doesn't read.
+- `BEGIN`, `COMMIT` and `SET` show up too, because `track_utility` is on.
+- If you change `IGNORED_ROLES`, clear the monitoring tables, or old entries will look new.
 
-## AI usage
+## How I used AI
 
-I used **Claude Code** (Claude Opus 5.5, and Fable 5.2 for parts of the design) throughout:
+I used **Claude Code** throughout (Claude Opus 5.5, and Fable 5.2 for parts of the design):
 
-- **Design:** discussing the delta rule, the tables and the UI architecture. I decided; the
-  decisions and rejected alternatives are in the ADRs.
-- **Code and tests:** written with the AI, reviewed by me commit by commit.
-- **Review:** each pull request went to an independent reviewer agent, and its findings were then
-  checked against the code and a real PostgreSQL before anything changed.
-- **Verification:** checking PostgreSQL and Supabase behaviour on the real server, measuring the
-  collector's cost, and driving the browser for the screenshots.
+- **Design:** talking through the delta rule, the tables and the UI. The decisions were mine; the
+  ADRs record them and the alternatives I rejected.
+- **Code and tests:** written together with the AI, and I reviewed every commit.
+- **Review:** each pull request went to a separate reviewer agent (set up in `.claude/`), and I
+  checked its findings against the code and a real PostgreSQL before changing anything.
+- **Verification:** checking how PostgreSQL and Supabase really behave, measuring the collector's
+  cost, and taking the screenshots.
 
-**Where it was wrong.** A reviewer agent found a real bug: a statement missing from the last
-snapshot would be stored with its whole lifetime as one 15-second delta. It proposed a guard
-(skip a statement whose `stats_since` is before the previous poll), and the main agent accepted
-it and said it had checked it against the edge cases. It had not. The guard would also drop the
-first run of any new statement whose first execution spans a poll: `pg_stat_statements` hides a
-statement until its first run finishes, then dates `stats_since` to its start. It was caught when
-the assumption was tested on a local PostgreSQL 17 during implementation. The guard was reverted, the
-cause was fixed instead (rows with unreadable query text were being dropped), and the case became
-a test (`newStatementWhoseFirstRunSpansAPoll_isCounted`).
+**An example where it was wrong.** A reviewer agent found a real bug: a statement missing from
+the last snapshot would have its whole lifetime stored as one 15-second delta. It proposed
+skipping any statement whose `stats_since` is older than the previous poll, and the main agent
+accepted that, saying it had checked the edge cases. It hadn't. The fix would also have dropped
+the first run of any new statement whose first execution spans a poll, because
+`pg_stat_statements` hides a statement until its first run finishes and then dates `stats_since`
+to its start. This came to light when we tested the assumption on a local PostgreSQL 17. We
+reverted it, fixed the real cause (rows with unreadable query text were being dropped), and
+turned the case into a test.
 
-[docs/AI-LOG.md](docs/AI-LOG.md) has seven such cases, recorded as they happened, including
-design defaults I overruled: names, defensive extras, a restart flag the AI wanted to remove, and
-a UI that asked the database on every click.
+[docs/AI-LOG.md](docs/AI-LOG.md) has seven cases like this, written down as they happened.
 
-## Next steps
+## What I'd do next
 
 - Mark flagged intervals on the chart.
-- Percentiles: `pg_stat_statements` has only mean and stddev, and a mean hides the tail.
-- A sessions view from `pg_stat_activity` for queries running now.
-- An advisory lock per poll, for deployments that can briefly run two collectors.
-- At scale: read `pg_stat_statements` without query text and fetch text only for new entries;
-  aggregate on the server; publish readings to a log and run the diff as a keyed consumer.
+- Percentiles: `pg_stat_statements` only has mean and standard deviation, and a mean hides the
+  slow tail.
+- A sessions view from `pg_stat_activity` for queries running right now.
+- An advisory lock per poll, for setups that might briefly run two collectors.
+- At larger scale: read `pg_stat_statements` without query text, aggregate on the server, and
+  publish readings to a log for a keyed consumer.
