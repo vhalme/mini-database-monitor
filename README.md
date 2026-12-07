@@ -175,18 +175,14 @@ I used **Claude Code** throughout, with Claude Opus 5.5, and Fable 5.2 for parts
 - **Review.** Every pull request went to a separate AI reviewer. I checked its findings against
   the code and a real PostgreSQL before changing anything.
 
-**An example where the AI was wrong.** The AI reviewer found a real bug and suggested a fix:
-skip a query that is missing from the last snapshot if PostgreSQL started counting it before the
-previous poll. The AI doing the coding accepted the fix and said it had checked the edge cases.
-It had not.
+**An example where the AI was wrong.** The AI recommended removing the `counters_restarted` mark
+because nothing used it. Its reasoning was that a query whose counters were reset is just like a
+new query. I noticed the problem when we discussed what the number stored after a reset really
+means. Calls made just before the reset are lost, so that number is only a minimum, while a new
+query's number is exact. Without the mark, nobody could tell the two apart later. I kept it.
 
-The fix would have thrown away real data. PostgreSQL doesn't list a query until its first run
-finishes, and then dates the counting back to when that run began. So a new query whose first
-run was still going during a poll would have been skipped. A test on a local PostgreSQL 17
-during implementation showed this. The fix was reverted, the real cause was fixed instead, and
-the case is now a test.
-
-The [AI log](docs/AI-LOG.md) has six more cases like this one.
+The [AI log](docs/AI-LOG.md) has six more cases, including one where the AI said it had checked
+a fix and had not.
 
 ## What I'd do next
 
