@@ -175,11 +175,17 @@ I used **Claude Code** throughout, with Claude Opus 5.5, and Fable 5.2 for parts
 - **Review.** Every pull request went to a separate AI reviewer. I checked its findings against
   the code and a real PostgreSQL before changing anything.
 
-**An example where the AI was wrong.** The AI recommended removing the `counters_restarted` mark
-because nothing used it. Its reasoning was that a query whose counters were reset is just like a
-new query. I noticed the problem when we discussed what the number stored after a reset really
-means. Calls made just before the reset are lost, so that number is only a minimum, while a new
-query's number is exact. Without the mark, nobody could tell the two apart later. I kept it.
+**An example where the AI was misleading.** The AI's first collector came with defensive extras
+that nothing needed: a scheduler, a shutdown hook, a connection check on every poll, tuning
+flags, and a lock against running two collectors. It justified the lock with a scenario it
+called likely, a second collector started from the IDE while one was already running. I noticed
+when I asked what each extra added, how likely that scenario really was, and whether any of it
+helped an engineer at 3 AM. The answers were weak: one collector runs on one laptop, and the
+on-call engineer gains nothing from the lock.
+
+I removed the extras and kept a plain poll-and-sleep loop. Since then, anything beyond the brief
+needs a one-sentence reason to exist
+([ADR 0004](docs/adr/0004-collector-extras-earn-their-place.md)).
 
 The [AI log](docs/AI-LOG.md) has six more cases, including one where the AI said it had checked
 a fix and had not.
